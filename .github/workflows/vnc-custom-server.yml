@@ -1,0 +1,101 @@
+name: vnc-custom-server
+
+# workflow_dispatch ONLY — never triggered by push.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config curl \
+            libjpeg-turbo8-dev zlib1g-dev libssl-dev libpng-dev \
+            libx11-dev libxext-dev libxtst-dev xvfb python3-pip
+          pip3 install --user python-xlib vncdotool
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Download + verify pinned LibVNCServer 0.9.15
+        run: |
+          set -e
+          cd /tmp
+          curl -fsSL -o libvncserver.tar.gz \
+            https://github.com/LibVNC/libvncserver/archive/refs/tags/LibVNCServer-0.9.15.tar.gz
+          echo "62352c7795e231dfce044beb96156065a05a05c974e5de9e023d688d8ff675d7  libvncserver.tar.gz" | sha256sum -c -
+          sha256sum libvncserver.tar.gz | tee /tmp/lvnc-tarball-sha256.txt
+          mkdir -p /tmp/lvnc/src
+          tar -xzf libvncserver.tar.gz -C /tmp/lvnc/src --strip-components=1
+
+      - name: Build LibVNCServer from pinned source
+        run: |
+          set -e
+          cmake -S /tmp/lvnc/src -B /tmp/lvnc/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/tmp/lvnc/install \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWITH_OPENSSL=ON -DWITH_GCRYPT=OFF \
+            -DWITH_EXAMPLES=OFF -DWITH_TESTS=OFF
+          cmake --build /tmp/lvnc/build -j"$(nproc)"
+          cmake --install /tmp/lvnc/build
+          ls -la /tmp/lvnc/install/lib /tmp/lvnc/install/include/rfb | head -40
+
+      - name: Build iu-vncserver
+        run: |
+          set -e
+          cmake -S vnc/custom-server -B /tmp/iu-build \
+            -DCMAKE_BUILD_TYPE=Release -DIU_LIBVNC_PREFIX=/tmp/lvnc/install
+          cmake --build /tmp/iu-build -j"$(nproc)"
+          ls -la /tmp/iu-build/iu-vncserver
+
+      - name: Provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, subprocess, pathlib
+          def sha(p):
+              return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          def ver(cmd):
+              try: return subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines()[0]
+              except Exception as e: return f"unknown: {e}"
+          prov = {
+            "libvncserver": {
+              "repo": "LibVNC/libvncserver", "ref": "LibVNCServer-0.9.15",
+              "url": "https://github.com/LibVNC/libvncserver/archive/refs/tags/LibVNCServer-0.9.15.tar.gz",
+              "sha256": pathlib.Path("/tmp/lvnc-tarball-sha256.txt").read_text().split()[0]},
+            "sources": {p: sha(p) for p in [
+              "vnc/custom-server/iu-vncserver.c", "vnc/custom-server/CMakeLists.txt",
+              "vnc/custom-server/collector.py", "vnc/custom-server/drive.py",
+              "vnc/custom-server/verify.py", "vnc/custom-server/run_proof.sh"]},
+            "toolchain": {"gcc": ver(["gcc", "--version"]), "cmake": ver(["cmake", "--version"]),
+                          "python": ver(["python3", "--version"])},
+          }
+          pathlib.Path("provenance.json").write_text(json.dumps(prov, indent=2))
+          print(json.dumps(prov, indent=2))
+          PY
+
+      - name: Run proof (Xvfb + collector + server + drive + verify)
+        env:
+          BUILD_DIR: /tmp/iu-build
+          PROOF_DIR: ${{ github.workspace }}/proof
+        run: bash vnc/custom-server/run_proof.sh
+
+      - name: Assemble artifact
+        if: always()
+        run: |
+          mkdir -p proof
+          cp provenance.json proof/provenance.json 2>/dev/null || echo '{"provenance":"missing"}' > proof/provenance.json
+          ls -la proof
+
+      - name: Upload proof artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnc-custom-server-proof
+          path: proof/
+          if-no-files-found: warn
