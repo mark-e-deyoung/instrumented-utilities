@@ -111,7 +111,50 @@ def l0b():
 
 record("L0b_comtypes_typelib_fullpath", l0b)
 
-# --- L1: pywinauto uia backend init -----------------------------------------
+# --- L0c: localize the bare-name failure ------------------------------------
+def l0c():
+    import winreg
+
+    import comtypes.typeinfo as typeinfo
+    from comtypes.tools import tlbparser
+
+    out = {}
+    # Bare-name load on its own: did LoadTypeLibEx itself succeed?
+    tlib = typeinfo.LoadTypeLibEx("UIAutomationCore.dll")
+    out["bare_name_LoadTypeLibEx"] = "loaded"
+    out["lib_name"] = tlib.GetDocumentation(-1)[0]
+    attr = tlib.GetLibAttr()
+    out["libid"] = str(attr.guid)
+    out["lib_version"] = "%d.%d" % (attr.wMajorVerNum, attr.wMinorVerNum)
+    # The registry filename lookup comtypes performs after a successful load:
+    out["get_tlib_filename_result"] = tlbparser.get_tlib_filename(tlib)
+    # Dump the registered TypeLib win64 path for this libid, verbatim.
+    entries = {}
+    try:
+        root = winreg.OpenKey(
+            winreg.HKEY_CLASSES_ROOT, r"TypeLib\%s" % out["libid"]
+        )
+        i = 0
+        while True:
+            try:
+                ver = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                k = winreg.OpenKey(root, ver + r"\0\win64")
+                entries[ver] = winreg.QueryValue(k, None)
+            except OSError as exc:
+                entries[ver] = "win64 subkey: %s" % exc
+    except OSError as exc:
+        entries["error"] = str(exc)
+    out["registry_typelib_win64_paths"] = entries
+    return out
+
+
+record("L0c_bare_name_failure_localization", l0c)
+
+# --- L1: pywinauto uia backend init (as shipped) ----------------------------
 state = {}
 
 
@@ -122,10 +165,44 @@ def l1():
     report["subject"]["pywinauto"] = pywinauto.__version__
     desktop = Desktop(backend="uia")
     state["desktop"] = desktop
+    state["desktop_via"] = "L1_as_shipped"
     return {"backend": "uia"}
 
 
 record("L1_pywinauto_uia_backend_init", l1)
+
+# --- L1w: backend init with the comtypes registry-lookup worked around -----
+# In-process probe instrumentation only (nothing on disk changes): comtypes'
+# bare-name GetModule loads the typelib successfully, then asserts on a
+# registry-returned filename that fails os.path.exists under Wine (see L0c).
+# Substituting the true path for that one lookup lets the probe go on to
+# measure Wine's UIA *runtime* (providers, tree, patterns) separately from
+# the client-library quirk. L1 above remains the as-shipped verdict.
+def l1w():
+    import comtypes.client._generate as gen
+    import comtypes.tools.tlbparser as tlbparser
+
+    true_path = r"C:\Windows\System32\UIAutomationCore.dll"
+    patched = []
+    if hasattr(tlbparser, "get_tlib_filename"):
+        tlbparser.get_tlib_filename = lambda tlib: true_path
+        patched.append("comtypes.tools.tlbparser.get_tlib_filename")
+    if hasattr(gen, "get_tlib_filename"):
+        gen.get_tlib_filename = lambda tlib: true_path
+        patched.append("comtypes.client._generate.get_tlib_filename")
+
+    import pywinauto
+    from pywinauto import Desktop
+
+    report["subject"]["pywinauto"] = pywinauto.__version__
+    desktop = Desktop(backend="uia")
+    state["desktop"] = desktop
+    state["desktop_via"] = "L1w_comtypes_lookup_workaround"
+    return {"backend": "uia", "patched_points": patched}
+
+
+if "desktop" not in state:
+    record("L1w_pywinauto_init_with_comtypes_workaround", l1w)
 
 if "desktop" in state:
     desktop = state["desktop"]
@@ -137,6 +214,7 @@ if "desktop" in state:
 
         root = UIAWrapper(IUIA().root_element)
         result = census(root)
+        result["desktop_via"] = state.get("desktop_via")
         tops = desktop.windows()
         result["top_level_windows"] = len(tops)
         result["top_level_titles"] = [
