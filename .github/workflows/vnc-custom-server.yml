@@ -37,6 +37,7 @@ jobs:
         run: |
           set -e
           cmake -S /tmp/lvnc/src -B /tmp/lvnc/build \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/tmp/lvnc/install \
             -DBUILD_SHARED_LIBS=OFF \
