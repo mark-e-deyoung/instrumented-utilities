@@ -50,9 +50,20 @@ timeout 300 wine "$PY" 'C:\Python312\Scripts\pywin32_postinstall.py' -install \
   > "$OUT/pywin32-postinstall.log" 2>&1
 echo "pywin32 postinstall exit: $?" >> "$OUT/versions.txt"
 
+# Compile the direct-COM UIA runtime client (mingw-w64 headers = an
+# independent transcription of the Windows SDK contract; no typelib use).
+x86_64-w64-mingw32-gcc -O2 /opt/probe/uia_client.c -o /opt/probe/uia_client.exe \
+  -lole32 -loleaut32 -luuid > "$OUT/uia-client-build.log" 2>&1
+echo "uia_client build exit: $?" >> "$OUT/versions.txt"
+x86_64-w64-mingw32-gcc --version | head -1 >> "$OUT/versions.txt"
+
 # Substantive test application: Wine's bundled Notepad.
 wine notepad.exe > "$OUT/notepad.log" 2>&1 &
 sleep 10
+
+timeout 300 wine /opt/probe/uia_client.exe > "$OUT/uia-client.json" \
+  2> "$OUT/uia-client-stderr.log"
+echo "uia_client exit: $?" >> "$OUT/versions.txt"
 
 timeout 600 wine "$PY" 'Z:\opt\probe\probe.py' 'Z:\out\results.json' \
   > "$OUT/probe-console.log" 2>&1
