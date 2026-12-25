@@ -129,8 +129,15 @@ def main():
     with open(os.environ.get("DRIVE_RESULT", "drive-result.json"), "w") as f:
         json.dump({"rate_limit_disconnect_observed": killed,
                    "snapshot_format": rep.get("format")}, f)
-    try: c3.disconnect()
-    except Exception: pass
+    # NOTE: vncdotool's disconnect() hangs on a server-killed connection
+    # (its deferred never fires) — run it in a daemon thread with a bound.
+    import threading as _th
+    def _safe_disconnect():
+        try: c3.disconnect()
+        except Exception: pass
+    _dt = _th.Thread(target=_safe_disconnect, daemon=True)
+    _dt.start(); _dt.join(timeout=5)
+    log("session 3: disconnect attempt bounded (daemon thread)")
 
     # (6) shutdown
     try:
