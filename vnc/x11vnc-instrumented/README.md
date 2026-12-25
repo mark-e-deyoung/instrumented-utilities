@@ -11,7 +11,9 @@ collector in `common/event_collector.py`.
   with button mask / x / y and `result: "injected"`. In view-only mode the
   existing early return emits `protector.input_refused` (`read_only`).
 - `src/keyboard.c` (`keyboard`, after `XTestFakeKeyEvent`): `input.key`
-  with keysym / down and `result: "injected"`; view-only early return
+  with keysym / down and `result: "injected"` (emitted on both the direct
+  XTest path and the default modifier-tweak path, which also injects via
+  XTest); view-only early return
   emits `protector.input_refused` (`read_only`).
 - `src/scan.c` (`scan_for_updates`, after all `scan_display()` passes and
   the XDamage tile pickup for that pass, immediately before
