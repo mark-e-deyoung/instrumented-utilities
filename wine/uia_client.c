@@ -224,12 +224,49 @@ int main(void) {
     IUIAutomationElementArray *arr = NULL;
     hr = root->lpVtbl->FindAll(root, TreeScope_Children, cond, &arr);
     if (FAILED(hr) || !arr) {
-        printf("\"L6b\": {\"status\": \"FAIL\", \"stage\": \"FindAll(Children)\", \"hresult\": \"0x%08lx\"}\n}\n", (unsigned long)hr);
-        return 0;
+        printf("\"L6b\": {\"status\": \"FAIL\", \"stage\": \"FindAll(Children)\", \"hresult\": \"0x%08lx\", \"array_null\": %s},\n",
+               (unsigned long)hr, arr ? "false" : "true");
+    } else {
+        int len = 0;
+        arr->lpVtbl->get_Length(arr, &len);
+        printf("\"L6b\": {\"status\": \"PASS\", \"route\": \"FindAll-Children\", \"top_level_windows\": %d},\n", len);
+        arr->lpVtbl->Release(arr);
     }
-    int len = 0;
-    arr->lpVtbl->get_Length(arr, &len);
-    printf("\"L6b\": {\"status\": \"PASS\", \"route\": \"FindAll-Children\", \"top_level_windows\": %d},\n", len);
-    printf("\"L6c\": {\"status\": \"NOT_RUN\", \"reason\": \"walker routes failed; FindAll gives no subtree walk in this client\"}\n}\n");
+
+    /* L6d: the last standard entry routes — ElementFromHandle on the
+     * Notepad HWND, descendants FindAll on root and on that element, and
+     * GetFocusedElement. Each recorded with its raw HRESULT so the
+     * implemented/unimplemented boundary is exact. */
+    HWND hwnd = FindWindowA("Notepad", NULL);
+    printf("\"L6d_findwindow\": {\"hwnd_found\": %s},\n", hwnd ? "true" : "false");
+    IUIAutomationElement *np = NULL;
+    if (hwnd) {
+        hr = g_auto->lpVtbl->ElementFromHandle(g_auto, (UIA_HWND)hwnd, &np);
+        printf("\"L6d_elementfromhandle\": {\"hresult\": \"0x%08lx\", \"element_null\": %s",
+               (unsigned long)hr, np ? "false" : "true");
+        if (SUCCEEDED(hr) && np) {
+            printf(", \"name\": \"%s\", \"class\": \"%s\", \"control_type\": %d",
+                   name_of(np), class_of(np), ctype_of(np));
+        }
+        printf("},\n");
+    }
+    IUIAutomationElementArray *darr = NULL;
+    hr = root->lpVtbl->FindAll(root, TreeScope_Descendants, cond, &darr);
+    int dlen = -1;
+    if (SUCCEEDED(hr) && darr) { darr->lpVtbl->get_Length(darr, &dlen); }
+    printf("\"L6d_findall_descendants_root\": {\"hresult\": \"0x%08lx\", \"array_null\": %s, \"length\": %d},\n",
+           (unsigned long)hr, darr ? "false" : "true", dlen);
+    if (np) {
+        IUIAutomationElementArray *narr = NULL;
+        HRESULT hr2 = np->lpVtbl->FindAll(np, TreeScope_Descendants, cond, &narr);
+        int nlen = -1;
+        if (SUCCEEDED(hr2) && narr) { narr->lpVtbl->get_Length(narr, &nlen); }
+        printf("\"L6d_findall_descendants_notepad\": {\"hresult\": \"0x%08lx\", \"array_null\": %s, \"length\": %d},\n",
+               (unsigned long)hr2, narr ? "false" : "true", nlen);
+    }
+    IUIAutomationElement *focused = NULL;
+    hr = g_auto->lpVtbl->GetFocusedElement(g_auto, &focused);
+    printf("\"L6d_getfocusedelement\": {\"hresult\": \"0x%08lx\", \"element_null\": %s}\n}\n",
+           (unsigned long)hr, focused ? "false" : "true");
     return 0;
 }
