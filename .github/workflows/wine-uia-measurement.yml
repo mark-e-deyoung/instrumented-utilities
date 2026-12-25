@@ -1,0 +1,36 @@
+name: wine-uia-measurement
+
+# workflow_dispatch ONLY - no push/PR triggers, by design.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Wine 11 measurement image
+        run: |
+          docker build -t iu-wine-uia:11 wine/
+          docker run --rm iu-wine-uia:11 wine --version
+
+      - name: Run UIA probe
+        run: |
+          mkdir -p proof
+          docker run --rm -v "$PWD/proof:/out" iu-wine-uia:11 \
+            bash /opt/probe/run_probe.sh
+          ls -la proof
+          cat proof/versions.txt
+
+      - name: Upload measurement artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-uia-measurement
+          path: proof/
+          if-no-files-found: warn
