@@ -201,7 +201,7 @@ index 0000000..ea2b921
 +
 +#endif
 diff --git a/src/keyboard.c b/src/keyboard.c
-index 6dd161d..6878ed6 100644
+index 6dd161d..5247fe9 100644
 --- a/src/keyboard.c
 +++ b/src/keyboard.c
 @@ -33,6 +33,7 @@ so, delete this exception statement from your version.
@@ -220,7 +220,15 @@ index 6dd161d..6878ed6 100644
  		INPUT_UNLOCK;
  		return;
  	}
-@@ -3427,6 +3429,7 @@ void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client) {
+@@ -3398,6 +3400,7 @@ void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client) {
+ 
+ 	if (use_modifier_tweak) {
+ 		modifier_tweak_keyboard(down, keysym, client);
++		iu_emit_key((unsigned int) keysym, down ? 1 : 0, "injected", NULL);
+ 		X_LOCK;
+ 		XFlush_wr(dpy);
+ 		X_UNLOCK;
+@@ -3427,6 +3430,7 @@ void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client) {
                 
   XTestFakeKeyEvent_wr(dpy, cd->kbd_id, k, (Bool) down, CurrentTime);
  		XFlush_wr(dpy);
