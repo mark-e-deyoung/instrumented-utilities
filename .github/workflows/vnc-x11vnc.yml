@@ -48,7 +48,7 @@ jobs:
           cd build/src
           patch -p1 < "$GITHUB_WORKSPACE/vnc/x11vnc-instrumented/patches/x11vnc-0.9.16-iu.patch"
           autoreconf -fiv > "$GITHUB_WORKSPACE/proof/autoreconf.log" 2>&1
-          ./configure > "$GITHUB_WORKSPACE/proof/configure.log" 2>&1
+          CFLAGS="-g -O2 -fcommon" ./configure > "$GITHUB_WORKSPACE/proof/configure.log" 2>&1
           make -j"$(nproc)" > "$GITHUB_WORKSPACE/proof/build.log" 2>&1
           ls -l src/x11vnc
           ./src/x11vnc -version 2>&1 | head -2 || true
