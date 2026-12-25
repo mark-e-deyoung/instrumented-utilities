@@ -75,6 +75,19 @@ import platform
 report["subject"]["python"] = sys.version
 report["subject"]["platform"] = platform.platform()
 
+# --- L0a: does UIAutomationCore.dll exist in the prefix? --------------------
+def l0a():
+    import os
+
+    paths = [
+        r"C:\Windows\System32\UIAutomationCore.dll",
+        r"C:\Windows\SysWOW64\UIAutomationCore.dll",
+    ]
+    return {p: os.path.exists(p) for p in paths}
+
+
+record("L0a_uiautomationcore_dll_presence", l0a)
+
 # --- L0: comtypes typelib generation for UIAutomationCore -------------------
 def l0():
     import comtypes
@@ -86,6 +99,17 @@ def l0():
 
 
 record("L0_comtypes_typelib_uiautomationcore", l0)
+
+# --- L0b: same, by full path (localizes a bare-name resolution failure) -----
+def l0b():
+    import comtypes
+    import comtypes.client
+
+    mod = comtypes.client.GetModule(r"C:\Windows\System32\UIAutomationCore.dll")
+    return {"module": str(getattr(mod, "__name__", type(mod)))}
+
+
+record("L0b_comtypes_typelib_fullpath", l0b)
 
 # --- L1: pywinauto uia backend init -----------------------------------------
 state = {}
