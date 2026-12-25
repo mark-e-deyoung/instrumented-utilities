@@ -24,9 +24,9 @@ jobs:
           mkdir -p baseline-out
           docker run --rm -v "$PWD/wine-minbase/measure.sh:/measure.sh:ro" \
             -v "$PWD/baseline-out:/out" winebot-base:current bash /measure.sh /out
-          echo "image size bytes: $(docker image inspect winebot-base:current --format '{{.Size}}')" \
-            | tee -a baseline-out/measure.txt
-          cat baseline-out/measure.txt
+          docker image inspect winebot-base:current --format '{{.Size}}' \
+            > baseline-out/image-size-bytes.txt
+          cat baseline-out/measure.txt baseline-out/image-size-bytes.txt
 
       - name: Upload baseline measurement
         if: always()
@@ -38,21 +38,22 @@ jobs:
 
   candidate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - name: Build candidate chassis (final target)
-        run: docker build -f wine-minbase/Dockerfile --target final -t winebot-base:forky11 .
+        timeout-minutes: 45
+        run: docker build --progress=plain -f wine-minbase/Dockerfile --target final -t winebot-base:forky11 .
 
       - name: Measure candidate image
         run: |
           mkdir -p candidate-out
           docker run --rm -v "$PWD/wine-minbase/measure.sh:/measure.sh:ro" \
             -v "$PWD/candidate-out:/out" winebot-base:forky11 bash /measure.sh /out
-          echo "image size bytes: $(docker image inspect winebot-base:forky11 --format '{{.Size}}')" \
-            | tee -a candidate-out/measure.txt
-          cat candidate-out/measure.txt
+          docker image inspect winebot-base:forky11 --format '{{.Size}}' \
+            > candidate-out/image-size-bytes.txt
+          cat candidate-out/measure.txt candidate-out/image-size-bytes.txt
 
       - name: Upload candidate measurement
         if: always()
@@ -63,7 +64,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Build probe image (candidate + #59 harness)
-        run: docker build -f wine-minbase/Dockerfile --target probe -t iu-wine-minbase-probe .
+        timeout-minutes: 30
+        run: docker build --progress=plain -f wine-minbase/Dockerfile --target probe -t iu-wine-minbase-probe .
 
       - name: Run #59 UIA probe suite against the candidate
         run: |
