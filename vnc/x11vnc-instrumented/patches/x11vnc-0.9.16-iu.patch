@@ -1,0 +1,317 @@
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 11168c7..8c1a822 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -46,6 +46,8 @@ x11vnc_SOURCES = \
+ 	gui.c \
+ 	gui.h \
+ 	help.c \
++	iu_emit.c \
++	iu_emit.h \
+ 	help.h \
+ 	inet.c \
+ 	inet.h \
+diff --git a/src/connections.c b/src/connections.c
+index 10d6148..1ba5ee7 100644
+--- a/src/connections.c
++++ b/src/connections.c
+@@ -33,6 +33,7 @@ so, delete this exception statement from your version.
+ /* -- connections.c -- */
+ 
+ #include "x11vnc.h"
++#include "iu_emit.h"
+ #include "inet.h"
+ #include "remote.h"
+ #include "keyboard.h"
+@@ -811,6 +812,7 @@ static int accepted_client = 0;
+ void client_gone(rfbClientPtr client) {
+ 	ClientData *cd = NULL;
+ 
++	iu_emit_session("session.disconnect", client->host, view_only);
+ 	CLIENT_LOCK;
+ 
+ 	client_count--;
+@@ -3942,6 +3944,7 @@ enum rfbNewClientAction new_client(rfbClientPtr client) {
+ 	}
+ 
+ 	clients_served++;
++	iu_emit_session("session.connect", client->host, view_only);
+ 
+ 	if (use_openssl || use_stunnel) {
+ 		if (! ssl_initialized) {
+diff --git a/src/iu_emit.c b/src/iu_emit.c
+new file mode 100644
+index 0000000..fad1fc5
+--- /dev/null
++++ b/src/iu_emit.c
+@@ -0,0 +1,131 @@
++/* iu_emit.c - see iu_emit.h. Carried-patch addition, GPL (same as x11vnc). */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <pthread.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++
++#include "iu_emit.h"
++
++#define IU_X11VNC_VERSION "0.9.16"
++#define IU_TARBALL_SHA256 "885e5b5f5f25eec6f9e4a1e8be3d0ac71a686331ee1cfb442dba391111bd32bd"
++
++static int iu_fd = -1;
++static int iu_tried = 0;
++static int iu_warned = 0;
++static long iu_fail_count = 0;
++static pthread_mutex_t iu_lock = PTHREAD_MUTEX_INITIALIZER;
++
++long iu_emit_failures(void) { return iu_fail_count; }
++
++static int iu_connect(void) {
++	const char *path = getenv("IU_EVENT_SOCK");
++	struct sockaddr_un addr;
++	int fd, flags;
++	if (!path || !*path) {
++		if (!iu_warned) {
++			fprintf(stderr, "iu_emit: IU_EVENT_SOCK not set; instrumentation events disabled\n");
++			iu_warned = 1;
++		}
++		return -1;
++	}
++	fd = socket(AF_UNIX, SOCK_STREAM, 0);
++	if (fd < 0) return -1;
++	memset(&addr, 0, sizeof(addr));
++	addr.sun_family = AF_UNIX;
++	strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
++	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
++		if (!iu_warned) {
++			fprintf(stderr, "iu_emit: event sink %s unreachable at startup: %s\n",
++			    path, strerror(errno));
++			iu_warned = 1;
++		}
++		close(fd);
++		return -1;
++	}
++	flags = fcntl(fd, F_GETFL, 0);
++	if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++	return fd;
++}
++
++static void iu_send_line(const char *line) {
++	pthread_mutex_lock(&iu_lock);
++	if (iu_fd < 0) {
++		iu_fd = iu_connect();
++		if (iu_fd < 0) { iu_fail_count++; pthread_mutex_unlock(&iu_lock); return; }
++		if (!iu_tried) {
++			char hdr[1024];
++			const char *ps = getenv("IU_PATCHSET_SHA256");
++			const char *bid = getenv("IU_BUILD_ID");
++			iu_tried = 1;
++			snprintf(hdr, sizeof(hdr),
++			    "{\"iu_header\":true,\"tool\":{\"name\":\"x11vnc\","
++			    "\"version\":\"%s\",\"source\":{\"repo\":\"LibVNC/x11vnc\","
++			    "\"ref\":\"0.9.16\",\"sha256\":\"%s\"},"
++			    "\"patchset_sha256\":\"%s\",\"build_id\":\"%s\"}}\n",
++			    IU_X11VNC_VERSION, IU_TARBALL_SHA256,
++			    ps ? ps : "unknown", bid ? bid : "unknown");
++			if (send(iu_fd, hdr, strlen(hdr), MSG_NOSIGNAL) < 0) {
++				iu_fail_count++;
++			}
++		}
++	}
++	if (send(iu_fd, line, strlen(line), MSG_NOSIGNAL) < 0) {
++		iu_fail_count++;
++		close(iu_fd);
++		iu_fd = -1;
++		iu_tried = 0;
++	}
++	pthread_mutex_unlock(&iu_lock);
++}
++
++void iu_emit_pointer(int mask, int x, int y, const char *result, const char *reason) {
++	char buf[512];
++	if (reason) {
++		snprintf(buf, sizeof(buf),
++		    "{\"kind\":\"protector.input_refused\",\"payload\":{\"reason\":\"%s\","
++		    "\"event\":\"pointer\",\"button_mask\":%d,\"x\":%d,\"y\":%d}}\n",
++		    reason, mask, x, y);
++	} else {
++		snprintf(buf, sizeof(buf),
++		    "{\"kind\":\"input.pointer\",\"payload\":{\"button_mask\":%d,\"x\":%d,\"y\":%d,"
++		    "\"result\":\"%s\"}}\n", mask, x, y, result ? result : "injected");
++	}
++	iu_send_line(buf);
++}
++
++void iu_emit_key(unsigned int keysym, int down, const char *result, const char *reason) {
++	char buf[512];
++	if (reason) {
++		snprintf(buf, sizeof(buf),
++		    "{\"kind\":\"protector.input_refused\",\"payload\":{\"reason\":\"%s\","
++		    "\"event\":\"key\",\"keysym\":%u,\"down\":%d}}\n",
++		    reason, keysym, down);
++	} else {
++		snprintf(buf, sizeof(buf),
++		    "{\"kind\":\"input.key\",\"payload\":{\"keysym\":%u,\"down\":%d,"
++		    "\"result\":\"%s\"}}\n", keysym, down, result ? result : "injected");
++	}
++	iu_send_line(buf);
++}
++
++void iu_emit_fb_region(int pass_seq, int tiles_changed, int x1, int y1, int x2, int y2) {
++	char buf[512];
++	snprintf(buf, sizeof(buf),
++	    "{\"kind\":\"fb.region_update\",\"payload\":{\"pass_seq\":%d,"
++	    "\"tiles_changed\":%d,\"bbox\":{\"x1\":%d,\"y1\":%d,\"x2\":%d,\"y2\":%d},"
++	    "\"tile_size\":32}}\n", pass_seq, tiles_changed, x1, y1, x2, y2);
++	iu_send_line(buf);
++}
++
++void iu_emit_session(const char *kind, const char *peer, int view_only_flag) {
++	char buf[512];
++	snprintf(buf, sizeof(buf),
++	    "{\"kind\":\"%s\",\"payload\":{\"peer\":\"%s\",\"view_only\":%s}}\n",
++	    kind, peer ? peer : "unknown", view_only_flag ? "true" : "false");
++	iu_send_line(buf);
++}
+diff --git a/src/iu_emit.h b/src/iu_emit.h
+new file mode 100644
+index 0000000..ea2b921
+--- /dev/null
++++ b/src/iu_emit.h
+@@ -0,0 +1,18 @@
++/* iu_emit.h - Instrumented Utilities Programme event emission for x11vnc.
++ * Minimal helper added by the carried patch. Formats core records as
++ * single-line JSON and writes them to the Unix stream socket named by
++ * the IU_EVENT_SOCK environment variable (the shared event collector
++ * wraps them in the common envelope and hash-chains them).
++ * Non-blocking after connect; failures are counted, never fatal.
++ * If the sink is unreachable, a message is logged to stderr once.
++ */
++#ifndef IU_EMIT_H
++#define IU_EMIT_H
++
++void iu_emit_pointer(int mask, int x, int y, const char *result, const char *reason);
++void iu_emit_key(unsigned int keysym, int down, const char *result, const char *reason);
++void iu_emit_fb_region(int pass_seq, int tiles_changed, int x1, int y1, int x2, int y2);
++void iu_emit_session(const char *kind, const char *peer, int view_only_flag);
++long iu_emit_failures(void);
++
++#endif
+diff --git a/src/keyboard.c b/src/keyboard.c
+index 6dd161d..6878ed6 100644
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -33,6 +33,7 @@ so, delete this exception statement from your version.
+ /* -- keyboard.c -- */
+ 
+ #include "x11vnc.h"
++#include "iu_emit.h"
+ #include "xwrappers.h"
+ #include "xrecord.h"
+ #include "xinerama.h"
+@@ -3301,6 +3302,7 @@ void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client) {
+ 	}
+ 
+ 	if (view_only) {
++		iu_emit_key((unsigned int) keysym, down ? 1 : 0, NULL, "read_only");
+ 		INPUT_UNLOCK;
+ 		return;
+ 	}
+@@ -3427,6 +3429,7 @@ void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client) {
+                
+  XTestFakeKeyEvent_wr(dpy, cd->kbd_id, k, (Bool) down, CurrentTime);
+ 		XFlush_wr(dpy);
++		iu_emit_key((unsigned int) keysym, down ? 1 : 0, "injected", NULL);
+ 	}
+ 
+ 	X_UNLOCK;
+diff --git a/src/pointer.c b/src/pointer.c
+index c0f6433..e769976 100644
+--- a/src/pointer.c
++++ b/src/pointer.c
+@@ -33,6 +33,7 @@ so, delete this exception statement from your version.
+ /* -- pointer.c -- */
+ 
+ #include "x11vnc.h"
++#include "iu_emit.h"
+ #include "xwrappers.h"
+ #include "keyboard.h"
+ #include "xinerama.h"
+@@ -789,6 +790,9 @@ void pointer_event(int mask, int x, int y, rfbClientPtr client) {
+ 	}
+ 
+ 	if (view_only) {
++		if (mask >= 0) {
++			iu_emit_pointer(mask, x, y, NULL, "read_only");
++		}
+ 		INPUT_UNLOCK;
+ 		return;
+ 	}
+@@ -1001,6 +1005,9 @@ void pointer_event(int mask, int x, int y, rfbClientPtr client) {
+ 		XFlush_wr(dpy);	
+ 		X_UNLOCK;
+ 	}
++	if (mask >= 0 && sent) {
++		iu_emit_pointer(mask, x, y, "injected", NULL);
++	}
+ 	INPUT_UNLOCK;
+ }
+ 
+diff --git a/src/scan.c b/src/scan.c
+index 43e00d2..bbfd92f 100644
+--- a/src/scan.c
++++ b/src/scan.c
+@@ -33,6 +33,7 @@ so, delete this exception statement from your version.
+ /* -- scan.c -- */
+ 
+ #include "x11vnc.h"
++#include "iu_emit.h"
+ #include "xinerama.h"
+ #include "xwrappers.h"
+ #include "xdamage.h"
+@@ -3353,6 +3354,8 @@ int scanlines[NSCAN] = {
+  * toplevel for the scanning, rescanning, and applying the heuristics.
+  * returns number of changed tiles.
+  */
++static int iu_pass_seq = 0;
++
+ int scan_for_updates(int count_only) {
+ 	int i, tile_count, tile_diffs;
+ 	int old_copy_tile;
+@@ -3389,6 +3392,7 @@ int scan_for_updates(int count_only) {
+ 	 */
+ 
+ 	if (!count_only) {
++		iu_pass_seq++;
+ 		scan_count++;
+ 		scan_count %= NSCAN;
+ 
+@@ -3508,6 +3512,25 @@ int scan_for_updates(int count_only) {
+ 		}
+ 	}
+ 
++	if (! count_only && tile_count > 0) {
++		int iu_i, iu_x1 = dpy_x, iu_y1 = dpy_y, iu_x2 = 0, iu_y2 = 0;
++		for (iu_i = 0; iu_i < ntiles; iu_i++) {
++			int iu_tx, iu_ty, iu_px, iu_py;
++			if (! tile_has_diff[iu_i]) continue;
++			iu_tx = iu_i % ntiles_x; iu_ty = iu_i / ntiles_x;
++			iu_px = iu_tx * tile_x; iu_py = iu_ty * tile_y;
++			if (iu_px < iu_x1) iu_x1 = iu_px;
++			if (iu_py < iu_y1) iu_y1 = iu_py;
++			if (iu_px + tile_x > iu_x2) iu_x2 = iu_px + tile_x;
++			if (iu_py + tile_y > iu_y2) iu_y2 = iu_py + tile_y;
++		}
++		if (iu_x2 > dpy_x) iu_x2 = dpy_x;
++		if (iu_y2 > dpy_y) iu_y2 = dpy_y;
++		if (iu_x2 > iu_x1 && iu_y2 > iu_y1) {
++			iu_emit_fb_region(iu_pass_seq, tile_count, iu_x1, iu_y1, iu_x2, iu_y2);
++		}
++	}
++
+ 	nap_set(tile_count);
+ 
+ 	if (fs_factor && frac1 >= fs_frac) {
