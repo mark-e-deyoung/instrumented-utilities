@@ -1,0 +1,82 @@
+name: wine-minbase-spike
+
+# workflow_dispatch ONLY - no push/PR triggers, by design.
+# Foundry issue #63: baseline (WineBot current base) vs candidate
+# (forky-slim + WineHQ 11 WoW64) — build, measure, and UIA-probe both.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build WineBot current base (verbatim context)
+        run: docker build -t winebot-base:current wine-minbase/baseline/
+
+      - name: Measure baseline image
+        run: |
+          mkdir -p baseline-out
+          docker run --rm -v "$PWD/wine-minbase/measure.sh:/measure.sh:ro" \
+            -v "$PWD/baseline-out:/out" winebot-base:current bash /measure.sh /out
+          echo "image size bytes: $(docker image inspect winebot-base:current --format '{{.Size}}')" \
+            | tee -a baseline-out/measure.txt
+          cat baseline-out/measure.txt
+
+      - name: Upload baseline measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-minbase-baseline
+          path: baseline-out/
+          if-no-files-found: warn
+
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build candidate chassis (final target)
+        run: docker build -f wine-minbase/Dockerfile --target final -t winebot-base:forky11 .
+
+      - name: Measure candidate image
+        run: |
+          mkdir -p candidate-out
+          docker run --rm -v "$PWD/wine-minbase/measure.sh:/measure.sh:ro" \
+            -v "$PWD/candidate-out:/out" winebot-base:forky11 bash /measure.sh /out
+          echo "image size bytes: $(docker image inspect winebot-base:forky11 --format '{{.Size}}')" \
+            | tee -a candidate-out/measure.txt
+          cat candidate-out/measure.txt
+
+      - name: Upload candidate measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-minbase-candidate
+          path: candidate-out/
+          if-no-files-found: warn
+
+      - name: Build probe image (candidate + #59 harness)
+        run: docker build -f wine-minbase/Dockerfile --target probe -t iu-wine-minbase-probe .
+
+      - name: Run #59 UIA probe suite against the candidate
+        run: |
+          mkdir -p proof
+          docker run --rm -v "$PWD/proof:/out" iu-wine-minbase-probe \
+            bash /opt/probe/run_probe.sh
+          ls -la proof
+          cat proof/versions.txt
+
+      - name: Upload probe artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-minbase-uia-proof
+          path: proof/
+          if-no-files-found: warn
