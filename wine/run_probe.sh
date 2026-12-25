@@ -23,6 +23,13 @@ sleep 2
 timeout 180 wineboot -u > "$OUT/wineboot.log" 2>&1
 echo "wineboot exit: $?" >> "$OUT/versions.txt"
 
+# VC++ runtime (pywin32's win32ui module needs mfc140u.dll; a stock Wine
+# prefix has no MFC. Run 1 failed to import pywinauto for exactly this
+# harness reason, before any UIA operation was reached.)
+timeout 600 wine /opt/probe/vc_redist.x64.exe /install /quiet /norestart \
+  > "$OUT/vcredist-install.log" 2>&1
+echo "vcredist install exit: $?" >> "$OUT/versions.txt"
+
 # Windows Python into the prefix (installer hash-verified at image build).
 timeout 600 wine /opt/probe/python-installer.exe /quiet InstallAllUsers=1 \
   TargetDir=C:\\Python312 PrependPath=1 Include_test=0 Include_launcher=0 \
@@ -37,6 +44,11 @@ timeout 900 wine "$PY" -m pip install --disable-pip-version-check \
 echo "pip install exit: $?" >> "$OUT/versions.txt"
 
 timeout 300 wine "$PY" -m pip freeze > "$OUT/pip-freeze.txt" 2>&1
+
+# pywin32 postinstall: registers pywintypes/pythoncom DLLs (run 1 harness fix).
+timeout 300 wine "$PY" 'C:\Python312\Scripts\pywin32_postinstall.py' -install \
+  > "$OUT/pywin32-postinstall.log" 2>&1
+echo "pywin32 postinstall exit: $?" >> "$OUT/versions.txt"
 
 # Substantive test application: Wine's bundled Notepad.
 wine notepad.exe > "$OUT/notepad.log" 2>&1 &
