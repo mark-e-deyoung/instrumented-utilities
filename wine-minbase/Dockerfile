@@ -68,7 +68,10 @@ RUN id -u winebot >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash winebot \
     && chmod 777 /wineprefix \
     && chown -R winebot:winebot /apps /automation /api /opt/winebot
 
-# 3. Prefix warming (mirrors WineBot base, incl. its theme script verbatim).
+# 3. Prefix warming (mirrors WineBot base, incl. its theme script verbatim;
+#    waits BOUNDED with the KingCOM winebot-11 pattern after attempt 1 hung:
+#    wineboot's boot-event wait timed out at 300 s in this image and the
+#    verbatim unbounded `wineserver -w` then waited forever — see #63).
 FROM chassis-system AS prefix-warmer
 USER winebot
 ENV WINEPREFIX=/opt/winebot/prefix-template
@@ -76,16 +79,17 @@ COPY --chown=winebot:winebot wine-minbase/install-theme.sh /scripts/setup/instal
 RUN chmod +x /scripts/setup/install-theme.sh \
     && mkdir -p /opt/winebot/prefix-template \
     && Xvfb :95 -screen 0 1280x720x24 >/dev/null 2>&1 & XVFB_PID=$! \
-    && export DISPLAY=:95 \
-    && wineboot -u \
-    && wineserver -w \
+    && export DISPLAY=:95 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' \
+    && timeout 300 wineboot -u \
+    && { timeout 60 wineserver -w || { wineserver -k; sleep 2; }; } \
     && /scripts/setup/install-theme.sh \
-    && wine reg add "HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver" /v UseXInput2 /t REG_SZ /d "N" /f \
-    && wine reg add "HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver" /v Managed /t REG_SZ /d "Y" /f \
+    && timeout 60 wine reg add "HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver" /v UseXInput2 /t REG_SZ /d "N" /f \
+    && timeout 60 wine reg add "HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver" /v Managed /t REG_SZ /d "Y" /f \
     && wineserver -k \
     && sleep 5 \
     && kill $XVFB_PID || true \
-    && rm -rf /tmp/.X95-lock /tmp/.X11-unix/X95
+    && rm -rf /tmp/.X95-lock /tmp/.X11-unix/X95 \
+    && test -f "$WINEPREFIX/system.reg"
 
 # 4. Final candidate chassis (comparable to WineBot's final base stage).
 FROM chassis-system AS final
