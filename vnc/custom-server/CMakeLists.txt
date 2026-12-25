@@ -18,7 +18,7 @@ target_link_libraries(iu-vncserver PRIVATE
   vncserver
   jpeg z
   X11::X11 X11::Xext X11::Xtst
-  OpenSSL::Crypto
+  OpenSSL::SSL OpenSSL::Crypto
   pthread dl m)
 if(PNG_FOUND)
   target_compile_definitions(iu-vncserver PRIVATE HAVE_PNG=1)
