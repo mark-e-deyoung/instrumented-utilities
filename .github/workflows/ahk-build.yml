@@ -33,6 +33,13 @@ jobs:
         shell: pwsh
         run: |
           $patch = (Resolve-Path "ahk\patches\autohotkey-1.1.37.02-iu.patch").Path
+          # actions/checkout on Windows may hand us a CRLF-converted patch
+          # (core.autocrlf); the pinned patch is LF. Normalize back to the
+          # canonical bytes before hashing/applying (attempt-1 finding:
+          # run 51779107919, patchset hash mismatch + context mismatch).
+          $bytes = [IO.File]::ReadAllBytes($patch)
+          $lf = [Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($patch, $lf, (New-Object Text.UTF8Encoding $false))
           $patchHash = (Get-FileHash $patch -Algorithm SHA256).Hash.ToLower()
           Write-Host "patchset sha256: $patchHash"
           $hdr = @(
