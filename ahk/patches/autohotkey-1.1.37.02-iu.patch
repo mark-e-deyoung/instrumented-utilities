@@ -20,10 +20,10 @@ index 8d0b079..256a2b1 100644
      <ClInclude Include="source\lib_pcre\pcre\pcret.h" />
 diff --git a/source/iu_trace.cpp b/source/iu_trace.cpp
 new file mode 100644
-index 0000000..5e68d66
+index 0000000..18ccdc1
 --- /dev/null
 +++ b/source/iu_trace.cpp
-@@ -0,0 +1,900 @@
+@@ -0,0 +1,928 @@
 +/*
 +iu_trace.cpp — Instrumented Utilities Phase 1: native input trace +
 +protectors for AutoHotkey v1.1.37.02 (carried patch; not part of upstream
@@ -47,6 +47,7 @@ index 0000000..5e68d66
 +#include <winsock2.h>
 +#include <ws2tcpip.h>
 +#include <bcrypt.h>
++#include <psapi.h> // GetModuleFileNameExW: declared at the 0x0501 baseline (psapi.lib already linked by the project)
 +
 +#include <ctype.h>
 +#include <string.h>
@@ -94,7 +95,7 @@ index 0000000..5e68d66
 +		, rate_per_sec(0), rate_burst(0), deadman_ms(0) {}
 +};
 +
-+static INIT_ONCE g_iu_once = INIT_ONCE_STATIC_INIT;
++static volatile LONG g_iu_init_state = 0; // 0 = not started, 1 = initializing, 2 = done
 +static CRITICAL_SECTION g_iu_cs;
 +static bool g_iu_ready = false;       // init completed (any outcome)
 +static bool g_iu_enabled = false;     // instrumentation active
@@ -107,7 +108,21 @@ index 0000000..5e68d66
 +static double g_iu_tokens = 0;
 +static LARGE_INTEGER g_iu_qpf = {0};
 +static LARGE_INTEGER g_iu_last_refill = {0};
-+static ULONGLONG g_iu_last_ping_ms = 0; // GetTickCount64() of last control ping; 0 = none yet
++static ULONGLONG g_iu_last_ping_ms = 0; // IU_TickMs64() of last control ping; 0 = none yet
++
++// GetTickCount64() needs _WIN32_WINNT >= 0x0600; the upstream project
++// targets 0x0501. Wrap-extend GetTickCount() instead. Callers hold
++// g_iu_cs (true at every call site).
++static ULONGLONG IU_TickMs64()
++{
++	static DWORD s_last32 = 0;
++	static ULONGLONG s_hi = 0;
++	DWORD now32 = GetTickCount();
++	if (now32 < s_last32)
++		s_hi += (ULONGLONG)1 << 32;
++	s_last32 = now32;
++	return s_hi | now32;
++}
 +
 +////////////////////////////////////////////////////////////////
 +// Small helpers
@@ -384,16 +399,27 @@ index 0000000..5e68d66
 +// Init: lazy, once, at the first synthesized-input call.
 +////////////////////////////////////////////////////////////////
 +
-+static BOOL CALLBACK IU_InitOnceCb(PINIT_ONCE aOnce, PVOID aParam, PVOID *aCtx)
++// InitOnceExecuteOnce() needs _WIN32_WINNT >= 0x0600; the upstream
++// project targets 0x0501, so once-init is an interlocked state
++// machine instead (attempt-2 build finding, run 51779438694).
++static void IU_InitOnce()
 +{
-+	InitializeCriticalSection(&g_iu_cs);
-+	QueryPerformanceFrequency(&g_iu_qpf);
-+	return TRUE;
++	if (g_iu_init_state == 2)
++		return;
++	if (InterlockedCompareExchange(&g_iu_init_state, 1, 0) == 0)
++	{
++		InitializeCriticalSection(&g_iu_cs);
++		QueryPerformanceFrequency(&g_iu_qpf);
++		InterlockedExchange(&g_iu_init_state, 2);
++	}
++	else
++		while (g_iu_init_state != 2)
++			Sleep(0);
 +}
 +
 +static void IU_EnsureInit()
 +{
-+	InitOnceExecuteOnce(&g_iu_once, IU_InitOnceCb, NULL, NULL);
++	IU_InitOnce();
 +	EnterCriticalSection(&g_iu_cs);
 +	if (g_iu_ready)
 +	{
@@ -563,13 +589,15 @@ index 0000000..5e68d66
 +	GetWindowThreadProcessId(fg, &pid);
 +	if (!pid)
 +		return std::string();
-+	HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
++	HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
 +	if (!proc)
 +		return std::string();
 +	WCHAR path[MAX_PATH * 2];
-+	DWORD len = (DWORD)(sizeof(path) / sizeof(path[0]));
 +	std::string name;
-+	if (QueryFullProcessImageNameW(proc, 0, path, &len))
++	// QueryFullProcessImageNameW() needs _WIN32_WINNT >= 0x0600; the
++	// upstream project targets 0x0501. GetModuleFileNameExW (psapi)
++	// is the baseline-available equivalent (attempt-2 build finding).
++	if (GetModuleFileNameExW(proc, NULL, path, (DWORD)(sizeof(path) / sizeof(path[0]))))
 +	{
 +		WCHAR *slash = wcsrchr(path, L'\\');
 +		name = IU_WideToUtf8(slash ? slash + 1 : path);
@@ -612,7 +640,7 @@ index 0000000..5e68d66
 +		allow = false;
 +	}
 +	else if (g_iu_cfg.deadman_ms > 0 && g_iu_last_ping_ms != 0
-+		&& GetTickCount64() - g_iu_last_ping_ms > (ULONGLONG)g_iu_cfg.deadman_ms)
++		&& IU_TickMs64() - g_iu_last_ping_ms > (ULONGLONG)g_iu_cfg.deadman_ms)
 +	{
 +		if (!g_iu_halt_sent)
 +		{
@@ -681,7 +709,7 @@ index 0000000..5e68d66
 +	EnterCriticalSection(&g_iu_cs);
 +	if (cmd == "ping")
 +	{
-+		g_iu_last_ping_ms = GetTickCount64();
++		g_iu_last_ping_ms = IU_TickMs64();
 +		if (g_iu_halt_sent)
 +		{
 +			g_iu_halt_sent = false; // heartbeat restored: dead-man halt clears
