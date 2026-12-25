@@ -61,7 +61,7 @@ x86_64-w64-mingw32-gcc --version | head -1 >> "$OUT/versions.txt"
 wine notepad.exe > "$OUT/notepad.log" 2>&1 &
 sleep 10
 
-timeout 300 wine /opt/probe/uia_client.exe > "$OUT/uia-client.json" \
+timeout 180 wine /opt/probe/uia_client.exe > "$OUT/uia-client.json" \
   2> "$OUT/uia-client-stderr.log"
 echo "uia_client exit: $?" >> "$OUT/versions.txt"
 
