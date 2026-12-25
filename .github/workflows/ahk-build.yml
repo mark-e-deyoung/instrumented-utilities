@@ -1,0 +1,93 @@
+name: ahk-build
+
+# workflow_dispatch ONLY — never triggered by push.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build-and-proof:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download + verify pinned AutoHotkey v1.1.37.02 source
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ahk-src.zip"
+          Invoke-WebRequest -Uri "https://github.com/AutoHotkey/AutoHotkey/archive/refs/tags/v1.1.37.02.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "source archive sha256: $hash"
+          if ($hash -ne "2b1d94e5d9b94b6a6dc3a2565bc65e74fef93ac2c34bb57fe182ffb4ab20fe92") {
+            throw "source archive hash mismatch (fail closed): $hash"
+          }
+          $dest = "$env:RUNNER_TEMP\ahk-src"
+          Expand-Archive $zip -DestinationPath $dest
+          Get-ChildItem "$dest\AutoHotkey-1.1.37.02" | Move-Item -Destination $dest
+          Remove-Item "$dest\AutoHotkey-1.1.37.02"
+          "AHK_SRC=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "AHK_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Generate build info + apply carried patch
+        shell: pwsh
+        run: |
+          $patch = (Resolve-Path "ahk\patches\autohotkey-1.1.37.02-iu.patch").Path
+          $patchHash = (Get-FileHash $patch -Algorithm SHA256).Hash.ToLower()
+          Write-Host "patchset sha256: $patchHash"
+          $hdr = @(
+            '#pragma once'
+            "#define IU_PATCHSET_SHA256 `"$patchHash`""
+            "#define IU_BUILD_ID `"$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT`""
+            '#define IU_SOURCE_ARCHIVE_SHA256 "2b1d94e5d9b94b6a6dc3a2565bc65e74fef93ac2c34bb57fe182ffb4ab20fe92"'
+          ) -join "`n"
+          Set-Content -Path "$env:AHK_SRC\source\iu_build_info.h" -Value $hdr -Encoding ascii
+          Push-Location $env:AHK_SRC
+          git apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw "carried patch does not apply cleanly (fail closed)" }
+          git apply $patch
+          if ($LASTEXITCODE -ne 0) { throw "carried patch apply failed" }
+          Pop-Location
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build instrumented AutoHotkey (Release|x64)
+        shell: pwsh
+        run: |
+          msbuild "$env:AHK_SRC\AutoHotkeyx.sln" /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed: $LASTEXITCODE" }
+          if (-not (Test-Path "$env:AHK_SRC\bin\AutoHotkeyU64.exe")) { throw "build output bin\AutoHotkeyU64.exe missing" }
+          Get-FileHash "$env:AHK_SRC\bin\AutoHotkeyU64.exe" -Algorithm SHA256
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Proof run (build's own interpreter drives Notepad)
+        shell: pwsh
+        run: |
+          .\ahk\proof\run_proof.ps1 -ExePath "$env:AHK_SRC\bin\AutoHotkeyU64.exe" `
+            -PatchPath "ahk\patches\autohotkey-1.1.37.02-iu.patch" `
+            -SourceZipPath $env:AHK_ZIP `
+            -ProofDir "$env:RUNNER_TEMP\ahk-proof" `
+            -RepoRoot $env:GITHUB_WORKSPACE
+
+      - name: Upload proof artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ahk-phase1-proof
+          path: ${{ env.RUNNER_TEMP }}/ahk-proof
+          if-no-files-found: warn
+
+      - name: Verdict gate
+        if: always()
+        shell: pwsh
+        run: |
+          $verdictPath = "$env:RUNNER_TEMP\ahk-proof\verdict.txt"
+          if (-not (Test-Path $verdictPath)) { throw "no verdict.txt in proof artifact" }
+          $v = Get-Content $verdictPath -Raw
+          Write-Host $v
+          if ($v -notmatch "VERDICT: PASS") { throw "proof verdict is not PASS" }
