@@ -284,6 +284,182 @@ if "desktop" in state:
 
     record("L4_set_value_readback", l4)
 
+# --- L5: Wine's UIA *runtime*, via the binding generated from Wine's own ---
+# typelib (comtypes.gen.UIA_wine_private). pywinauto cannot be the client
+# on Wine 11 (L1/L1w), so this series measures the runtime directly:
+# CUIAutomation creation, root element, tree census, pattern action.
+def com_census(automation, root_el, max_nodes=20000):
+    count = 0
+    named = 0
+    max_depth = 0
+    capped = False
+    stack = [(root_el, 0)]
+    while stack:
+        el, depth = stack.pop()
+        count += 1
+        if count > max_nodes:
+            capped = True
+            break
+        if depth > max_depth:
+            max_depth = depth
+        try:
+            name = el.CurrentName
+        except Exception:
+            name = ""
+        if name:
+            named += 1
+        children = []
+        try:
+            child = automation.ControlViewWalker.GetFirstChildElement(el)
+            while child is not None:
+                children.append(child)
+                child = automation.ControlViewWalker.GetNextSiblingElement(child)
+        except Exception:
+            children = []
+        for c in children:
+            stack.append((c, depth + 1))
+    return {
+        "elements": count,
+        "named": named,
+        "max_depth": max_depth,
+        "capped": capped,
+    }
+
+
+def l5a():
+    import comtypes
+    import comtypes.client
+
+    mod = comtypes.client.GetModule(r"C:\Windows\System32\UIAutomationCore.dll")
+    out = {"gen_module": str(getattr(mod, "__name__", type(mod)))}
+    try:
+        automation = mod.CUIAutomation()
+        out["instantiation"] = "CUIAutomation() from generated module"
+    except Exception as exc:
+        out["coclass_error"] = repr(exc)
+        from comtypes import GUID
+
+        automation = comtypes.client.CreateObject(
+            GUID("{FF48DBA4-60EF-4201-AA87-54103EEF594E}"),
+            interface=mod.IUIAutomation,
+        )
+        out["instantiation"] = "CreateObject(standard CLSID_CUIAutomation)"
+    state["automation"] = automation
+    state["uia_mod"] = mod
+    root = automation.GetRootElement()
+    state["com_root"] = root
+    out["root_name"] = root.CurrentName
+    out["root_control_type"] = root.CurrentControlType
+    return out
+
+
+record("L5a_direct_com_automation_create", l5a)
+
+
+def l5b():
+    if "automation" not in state:
+        raise LookupError("L5a did not produce an automation object")
+    automation = state["automation"]
+    root = state["com_root"]
+    result = com_census(automation, root)
+    tops = []
+    child = automation.ControlViewWalker.GetFirstChildElement(root)
+    while child is not None:
+        tops.append(
+            {
+                "name": child.CurrentName,
+                "control_type": child.CurrentControlType,
+                "class": child.CurrentClassName,
+            }
+        )
+        child = automation.ControlViewWalker.GetNextSiblingElement(child)
+    result["top_level"] = tops
+    return result
+
+
+if "automation" in state or True:
+    record("L5b_direct_com_root_census", l5b)
+
+
+def l5c():
+    if "automation" not in state:
+        raise LookupError("L5a did not produce an automation object")
+    automation = state["automation"]
+    root = state["com_root"]
+    # Locate the Notepad window among the root's children.
+    notepad = None
+    child = automation.ControlViewWalker.GetFirstChildElement(root)
+    while child is not None:
+        nm = child.CurrentName or ""
+        cls = child.CurrentClassName or ""
+        if "Notepad" in nm or cls == "Notepad":
+            notepad = child
+            break
+        child = automation.ControlViewWalker.GetNextSiblingElement(child)
+    if notepad is None:
+        raise LookupError("no Notepad window among root children")
+    state["com_notepad"] = notepad
+    result = com_census(automation, notepad)
+    result["window_name"] = notepad.CurrentName
+    result["window_class"] = notepad.CurrentClassName
+    # Find the Edit element (control type 50004) in the subtree.
+    edit = None
+    stack = [notepad]
+    while stack and edit is None:
+        el = stack.pop()
+        try:
+            if el.CurrentControlType == 50004:
+                edit = el
+                break
+        except Exception:
+            pass
+        try:
+            c = automation.ControlViewWalker.GetFirstChildElement(el)
+            while c is not None:
+                stack.append(c)
+                c = automation.ControlViewWalker.GetNextSiblingElement(c)
+        except Exception:
+            pass
+    if edit is None:
+        result["action"] = "NOT_RUN: no Edit element in Notepad tree"
+        return result
+    mod = state["uia_mod"]
+    pat = edit.GetCurrentPattern(10002)  # UIA_ValuePatternId
+    if pat is None:
+        result["action"] = "NOT_RUN: Edit element exposes no ValuePattern"
+        return result
+    try:
+        val = pat.QueryInterface(mod.IUIAutomationValuePattern)
+    except Exception:
+        val = pat
+    marker = "uia-marker-wine11"
+    before = val.CurrentValue
+    val.SetValue(marker)
+    after = val.CurrentValue
+    result["action"] = {
+        "value_before": before,
+        "value_after": after,
+        "readback_match": after == marker,
+    }
+    if after != marker:
+        raise AssertionError("set-value readback mismatch: %r" % (after,))
+    return result
+
+
+record("L5c_direct_com_notepad_census_and_action", l5c)
+
+if "desktop" not in state:
+    for _name in (
+        "L2_desktop_root_census",
+        "L3_notepad_census",
+        "L4_set_value_readback",
+    ):
+        report["layers"][_name] = {
+            "status": "NOT_RUN",
+            "reason": "pywinauto uia backend never initialized (see L1/L1w); "
+            "the runtime is measured via the direct-COM L5 series instead",
+        }
+
 with open(OUT, "w", encoding="utf-8") as fh:
     json.dump(report, fh, indent=2)
 print(json.dumps(report, indent=2))
