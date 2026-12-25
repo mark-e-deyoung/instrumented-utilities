@@ -30,16 +30,21 @@ fingerprint check used by the KingCOM lane (`SemperSupra/kingcom`,
 Each layer records PASS/FAIL independently, with verbatim errors, so a
 failure localizes instead of masking the layers below it.
 
-Runs 3–4 localized the pywinauto failure completely: Wine 11's
+Run 3 localized the pywinauto failure completely: Wine 11's
 `UIAutomationCore.dll` registers a Wine-private typelib
 (`UIA_wine_private`, libid `{8A9CA8EB-…}`) instead of the Windows client
 typelib (`UIAutomationClient`, libid `{944DE083-…}`), so no
 typelib-driven client can bind. The probe therefore also carries a
 direct-COM series (`uia_client.c`, the **L6** layers in
 `uia-client.json`): a C client compiled against mingw-w64's
-UIAutomationClient headers that creates `CUIAutomation`, censuses the
-root and Notepad trees, and performs the set-value/readback — measuring
-Wine's UIA **runtime** independently of the typelib identity.
+UIAutomationClient headers that measures Wine's UIA **runtime**
+independently of the typelib identity. Its verdict (runs 5–7): the
+object layer works — `CUIAutomation` creation, root element,
+`ElementFromHandle`, `GetFocusedElement`, per-element properties — but
+tree traversal does not: both tree walkers return `E_NOTIMPL` and
+`FindAll` returns S_OK with a NULL array, so no subtree census or
+pattern action is reachable on Wine 11.0. Full report:
+`SemperSupra/windows-package-foundry-private` issue #59.
 
 Owning record: `SemperSupra/windows-package-foundry-private` issue #59
 (Instrumented Utilities Programme, #57).
