@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Instrumented Utilities Programme - shared event collector.
 
-Listens on a Unix stream socket. The instrumented process connects and
-sends one JSON object per line ("core records": {"kind": ..., "payload": {...}}).
-The first record on a connection is a header:
+Listens on a Unix stream socket, or on a loopback TCP socket with
+--tcp (for Windows producers, whose native transport is loopback TCP;
+the bind is enforced to loopback addresses only). The instrumented
+process connects and sends one JSON object per line ("core records":
+{"kind": ..., "payload": {...}}). The first record on a connection is
+a header:
     {"iu_header": true, "tool": {...provenance...}}
 whose tool block is stamped into every subsequent enveloped record.
 
@@ -16,6 +19,8 @@ the hash field, including prev_hash). Output is JSONL.
 Stdlib only. Usage:
     event_collector.py --socket /tmp/iu.sock --out events.jsonl \
         [--tool-name x11vnc] [--session-id <uuid>]
+    event_collector.py --tcp 127.0.0.1:47811 --out events.jsonl \
+        [--tool-name autohotkey] [--session-id <uuid>]
 """
 import argparse
 import hashlib
@@ -96,20 +101,39 @@ class Collector:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--socket", required=True)
+    ap.add_argument("--socket", default=None,
+                    help="Unix socket path (default transport)")
+    ap.add_argument("--tcp", default=None, metavar="HOST:PORT",
+                    help="loopback TCP listen address instead of a Unix socket")
     ap.add_argument("--out", required=True)
     ap.add_argument("--tool-name", default="unknown")
     ap.add_argument("--session-id", default=None)
     args = ap.parse_args()
 
-    if os.path.exists(args.socket):
-        os.unlink(args.socket)
+    if bool(args.socket) == bool(args.tcp):
+        print("collector: exactly one of --socket / --tcp is required", file=sys.stderr)
+        return 2
+
     collector = Collector(args.out, {"name": args.tool_name},
                           args.session_id or str(uuid.uuid4()))
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(args.socket)
+    if args.tcp:
+        host, sep, port = args.tcp.rpartition(":")
+        if not sep or host not in ("127.0.0.1", "localhost", "::1"):
+            print("collector: --tcp bind is restricted to loopback", file=sys.stderr)
+            return 2
+        family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+        srv = socket.socket(family, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1" if host == "localhost" else host, int(port)))
+        where = args.tcp
+    else:
+        if os.path.exists(args.socket):
+            os.unlink(args.socket)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(args.socket)
+        where = args.socket
     srv.listen(16)
-    print(f"collector listening on {args.socket} -> {args.out}", file=sys.stderr, flush=True)
+    print(f"collector listening on {where} -> {args.out}", file=sys.stderr, flush=True)
     try:
         while True:
             conn, _ = srv.accept()
@@ -119,4 +143,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
