@@ -13,7 +13,7 @@ ARG VCREDIST_SHA256=cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b
 
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg xvfb procps; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg xvfb procps gcc-mingw-w64-x86-64; \
     dpkg --add-architecture i386; \
     curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /tmp/winehq.key; \
     test "$(gpg --show-keys --with-colons /tmp/winehq.key | awk -F: '$1=="fpr" {print $10; exit}')" = D43F640145369C51D786DDEA76F1A20FF987672F; \
@@ -29,4 +29,4 @@ RUN set -eu; \
     echo "$VCREDIST_SHA256  /opt/probe/vc_redist.x64.exe" | sha256sum -c -; \
     rm -rf /var/lib/apt/lists/* /tmp/winehq.key
 
-COPY probe.py run_probe.sh /opt/probe/
+COPY probe.py run_probe.sh uia_client.c /opt/probe/
