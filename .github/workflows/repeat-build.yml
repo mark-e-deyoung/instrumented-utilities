@@ -1,0 +1,136 @@
+name: Repeat Windows utility build
+on:
+  pull_request:
+    paths:
+      - .github/workflows/repeat-build.yml
+      - ahk/proof/run_proof.ps1
+permissions:
+  contents: read
+jobs:
+  ahk:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Download + verify pinned AutoHotkey v1.1.37.02 source
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ahk-src.zip"
+          Invoke-WebRequest -Uri "https://github.com/AutoHotkey/AutoHotkey/archive/refs/tags/v1.1.37.02.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "source archive sha256: $hash"
+          if ($hash -ne "2b1d94e5d9b94b6a6dc3a2565bc65e74fef93ac2c34bb57fe182ffb4ab20fe92") {
+            throw "source archive hash mismatch (fail closed): $hash"
+          }
+          $dest = "$env:RUNNER_TEMP\ahk-src"
+          Expand-Archive $zip -DestinationPath $dest
+          Get-ChildItem "$dest\AutoHotkey-1.1.37.02" | Move-Item -Destination $dest
+          Remove-Item "$dest\AutoHotkey-1.1.37.02"
+          "AHK_SRC=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "AHK_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Generate build info + apply carried patch
+        shell: pwsh
+        run: |
+          $patch = (Resolve-Path "ahk\patches\autohotkey-1.1.37.02-iu.patch").Path
+          # actions/checkout on Windows may hand us a CRLF-converted patch
+          # (core.autocrlf); the pinned patch is LF. Normalize back to the
+          # canonical bytes before hashing/applying (attempt-1 finding:
+          # run 51779107919, patchset hash mismatch + context mismatch).
+          $bytes = [IO.File]::ReadAllBytes($patch)
+          $lf = [Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($patch, $lf, (New-Object Text.UTF8Encoding $false))
+          $patchHash = (Get-FileHash $patch -Algorithm SHA256).Hash.ToLower()
+          Write-Host "patchset sha256: $patchHash"
+          if ($patchHash -ne '67f6e71a7bedf006ca930be4b4f3011538a118ed60c9f88ebc28b2d51b17e6f5') { throw 'Unexpected patch' }
+          $recipe = (git rev-parse HEAD:.github/workflows/repeat-build.yml).Trim()
+          if ($recipe -notmatch '^[0-9a-f]{40}$') { throw 'Missing recipe identity' }
+          $buildId = "iu-1.1.37.02-x64-$recipe"
+          "IU_STABLE_ID=$buildId" >> $env:GITHUB_ENV
+          $hdr = @(
+            '#pragma once'
+            "#define IU_PATCHSET_SHA256 `"$patchHash`""
+            "#define IU_BUILD_ID `"$buildId`""
+            '#define IU_SOURCE_ARCHIVE_SHA256 "2b1d94e5d9b94b6a6dc3a2565bc65e74fef93ac2c34bb57fe182ffb4ab20fe92"'
+          ) -join "`n"
+          Set-Content -Path "$env:AHK_SRC\source\iu_build_info.h" -Value $hdr -Encoding ascii
+          Push-Location $env:AHK_SRC
+          git apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw "carried patch does not apply cleanly (fail closed)" }
+          git apply $patch
+          if ($LASTEXITCODE -ne 0) { throw "carried patch apply failed" }
+          Pop-Location
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+
+      - name: Build instrumented AutoHotkey (Release|x64)
+        shell: pwsh
+        run: |
+          $env:CL = '/Brepro'
+          $env:LINK = '/Brepro /INCREMENTAL:NO'
+          msbuild "$env:AHK_SRC\AutoHotkeyx.sln" /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed: $LASTEXITCODE" }
+          if (-not (Test-Path "$env:AHK_SRC\bin\AutoHotkeyU64.exe")) { throw "build output bin\AutoHotkeyU64.exe missing" }
+          $exe = "$env:AHK_SRC\bin\AutoHotkeyU64.exe"
+          $first = (Get-FileHash $exe).Hash
+          Start-Sleep -Seconds 3
+          msbuild "$env:AHK_SRC\AutoHotkeyx.sln" /t:Rebuild /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Repeat build failed' }
+          $second = (Get-FileHash $exe).Hash
+          Write-Host "repeat first=$first second=$second"
+          if ($first -ne $second) { throw 'Repeat hash mismatch' }
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Proof run (build's own interpreter drives Notepad)
+        shell: pwsh
+        run: |
+          .\ahk\proof\run_proof.ps1 -ExePath "$env:AHK_SRC\bin\AutoHotkeyU64.exe" `
+            -PatchPath "ahk\patches\autohotkey-1.1.37.02-iu.patch" `
+            -SourceZipPath $env:AHK_ZIP `
+            -ProofDir "$env:RUNNER_TEMP\ahk-proof" `
+            -RepoRoot $env:GITHUB_WORKSPACE
+
+      - name: Upload proof artifact
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ahk-phase1-proof
+          path: ${{ runner.temp }}/ahk-proof
+          if-no-files-found: error
+
+      - name: Verdict gate
+        if: always()
+        shell: pwsh
+        run: |
+          $verdictPath = "$env:RUNNER_TEMP\ahk-proof\verdict.txt"
+          if (-not (Test-Path $verdictPath)) { throw "no verdict.txt in proof artifact" }
+          $v = Get-Content $verdictPath -Raw
+          Write-Host $v
+          if ($v -notmatch "VERDICT: PASS") { throw "proof verdict is not PASS" }
+
+      - name: Stage tested subject locally
+        shell: pwsh
+        run: |
+          $p = Get-Content "$env:RUNNER_TEMP\ahk-proof\provenance.json" -Raw | ConvertFrom-Json
+          $e = Get-Content "$env:RUNNER_TEMP\ahk-proof\events.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
+          if (!$e -or @($e | Where-Object { $_.tool.build_id -ne $env:IU_STABLE_ID }).Count -gt 0) { throw 'Event identity mismatch' }
+          if ($p.build_id -ne $env:IU_STABLE_ID -or $p.binary_sha256 -ne (Get-FileHash "$env:AHK_SRC\bin\AutoHotkeyU64.exe").Hash) { throw 'Provenance mismatch' }
+          New-Item -ItemType Directory -Path dist -ErrorAction Stop
+          Copy-Item "$env:AHK_SRC\bin\AutoHotkeyU64.exe" dist/ -ErrorAction Stop
+      - name: Generate unsigned qualification evidence
+        uses: SemperSupra/windows-package-foundry/actions/release-trust@923d004bec24fa4f85bfce13b82701080661c09d
+        with:
+          artifact-root: dist
+          subject-path: dist/*
+          output-directory: trust
+          trust-artifact-name: ahk-qualification-trust
+          attest: 'false'
