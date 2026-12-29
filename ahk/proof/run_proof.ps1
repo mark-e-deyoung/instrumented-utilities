@@ -36,7 +36,8 @@ $env:IU_AHK_CONFIG = $configPath
     source_commit         = '16ea5db9247812593c53bbb0444422524cf1a1df'
     patchset_sha256       = (Get-FileHash $PatchPath -Algorithm SHA256).Hash.ToLower()
     binary_sha256         = (Get-FileHash $ExePath -Algorithm SHA256).Hash.ToLower()
-    build_id              = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+    build_id              = $(if ($env:IU_STABLE_ID) { $env:IU_STABLE_ID } else { "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" })
+    qualification_run     = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
     runner_image          = $env:ImageOS
 } | ConvertTo-Json | Set-Content -Path (Join-Path $ProofDir 'provenance.json') -Encoding ascii
 
