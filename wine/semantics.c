@@ -94,6 +94,30 @@ static int local_sample(void) {
     return 0;
 }
 
+/* Owned process only. Sequence and prior retirement are checked on both
+   sides of a bounded read. Numeric handles can be reused between epochs. */
+struct notice { HWND window; DWORD epoch; };
+static int current(const PROCESS_INFORMATION *pi, const struct notice *note,
+                   DWORD expected, HWND previous) {
+    DWORD pid=0;
+    return expected < 3 && note->epoch==expected && note->window &&
+           note->window!=previous && (!previous || !IsWindow(previous)) &&
+           WaitForSingleObject(pi->hProcess,0)==WAIT_TIMEOUT &&
+           GetWindowThreadProcessId(note->window,&pid)==pi->dwThreadId &&
+           pid==pi->dwProcessId;
+}
+static int read_notice(HANDLE pipe,HANDLE child,struct notice *note,ULONGLONG until) {
+    while(GetTickCount64()<until) {
+        DWORD available=0, got=0;
+        if(WaitForSingleObject(child,0)!=WAIT_TIMEOUT ||
+           !PeekNamedPipe(pipe,NULL,0,NULL,&available,NULL)) return 0;
+        if(available>=sizeof(*note))
+            return available==sizeof(*note) &&
+                   ReadFile(pipe,note,sizeof(*note),&got,NULL) && got==sizeof(*note);
+        Sleep(5);
+    }
+    return 0;
+}
 /* An anonymous pipe carries only handles for this test's own child. */
 static int child_view(void) {
     if(FAILED(OleInitialize(NULL))) return 10;
@@ -115,7 +139,10 @@ static int child_view(void) {
         Sleep(100);
         if(!SetWindowTextW(field,labels[i])) return 14;
         DWORD n=0;
-        if(!WriteFile(output,&field,sizeof(field),&n,NULL)||n!=sizeof(field)) return 15;
+        struct notice note;
+        ZeroMemory(&note,sizeof(note));
+        note.window=field; note.epoch=i;
+        if(!WriteFile(output,&note,sizeof(note),&n,NULL)||n!=sizeof(note)) return 15;
         MSG msg;
         for(;;) {
             if(GetMessageW(&msg,NULL,0,0)<=0) return 16;
@@ -145,12 +172,20 @@ int main(int argc,char **argv) {
     CloseHandle(out);
     const WCHAR *labels[]={L"Apply",L"\x00dc" L"bernehmen",L"\x0e15\x0e01\x0e25\x0e07"};
     HWND prior=NULL;
+    struct notice previous={0};
     for(unsigned i=0;i<3;i++) {
-        HWND h=NULL; DWORD n=0,pid=0;
-        if(!ReadFile(in,&h,sizeof(h),&n,NULL)||n!=sizeof(h)||!h||
-           GetWindowThreadProcessId(h,&pid)!=pi.dwThreadId||pid!=pi.dwProcessId||
-           (prior&&IsWindow(prior))) {rc=22; break;}
+        struct notice note={0};
+        ULONGLONG until=GetTickCount64()+10000;
+        if(!read_notice(in,pi.hProcess,&note,until)||!current(&pi,&note,i,prior)) {rc=22; break;}
+        if(i && current(&pi,&previous,i,NULL)) {rc=27; break;}
+        struct notice wrong_epoch=note;
+        wrong_epoch.epoch=i+1;
+        if(current(&pi,&wrong_epoch,i,prior)) {rc=28; break;}
+        HWND h=note.window;
         int ok=read_value(h,labels[i]);
+        if(GetTickCount64()>=until||!current(&pi,&note,i,prior)) {rc=29; break;}
+        previous=note;
+        printf("guard sample=%u current=pass future_denied=1 stale_denied=%u\n",i,i!=0);
         printf("child sample=%u owner=pass prior_retired=%d msaa_match=%d\n",i,prior!=NULL,ok);
         if(!ok) rc=23;
         if(!PostThreadMessageW(pi.dwThreadId,WM_APP+1,i,0)){rc=24;break;}
