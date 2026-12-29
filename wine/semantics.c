@@ -28,6 +28,16 @@ static void inspect_control(HWND h,const WCHAR *want) {
        c,e,el!=NULL,t,type,v,(unsigned)value.vt,
        SUCCEEDED(v)&&value.vt==VT_BSTR&&value.bstrVal&&wcscmp(value.bstrVal,want)==0);
     VariantClear(&value);
+    if(SUCCEEDED(e)&&el) {
+        for(int i=0;i<2;i++) {
+            VARIANT extra={0};
+            HRESULT hr=el->lpVtbl->GetCurrentPropertyValueEx(el,i?UIA_ValueValuePropertyId:UIA_ControlTypePropertyId,TRUE,&extra);
+            int match=i?(extra.vt==VT_BSTR&&extra.bstrVal&&wcscmp(extra.bstrVal,want)==0)
+                       :(extra.vt==VT_I4&&extra.lVal==50004);
+            printf("extended property=%s hr=%08lx vt=%u match=%d\n", i?"value":"control_type",hr,(unsigned)extra.vt,SUCCEEDED(hr)&&match);
+            VariantClear(&extra);
+        }
+    }
     if(el) el->lpVtbl->Release(el);
     if(client) client->lpVtbl->Release(client);
 }
