@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/owned-semantics.yml
       - wine/semantics.c
+      - wine/receipt.py
 permissions:
   contents: read
 jobs:
@@ -32,13 +33,26 @@ jobs:
             export DISPLAY=:99 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
             Xvfb :99 -screen 0 1024x768x24 & sleep 2
             timeout 180 wineboot -u
-            timeout 90 wine /sample.exe'
+            timeout -k 3 55 wine /sample.exe' > owned.txt
+          cat owned.txt
+          python3 wine/receipt.py wine
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: owned-wine
+          path: |
+            owned.txt
+            receipt.json
+          if-no-files-found: error
+          retention-days: 2
   reference:
     needs: owned
     if: always() && needs.owned.outputs.digest != ''
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: semantics-fixture
@@ -47,5 +61,20 @@ jobs:
           EXPECTED: ${{ needs.owned.outputs.digest }}
         run: |
           if ((Get-FileHash owned.exe).Hash -ne $env:EXPECTED) { throw 'Fixture mismatch' }
-          .\owned.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
+          $process = Start-Process -FilePath "$PWD\owned.exe" -NoNewWindow -RedirectStandardOutput owned.txt -PassThru
+          if (!$process.WaitForExit(55000)) {
+            $process.Kill($true)
+            throw 'Fixture timeout'
+          }
+          $process.WaitForExit()
+          if ($process.ExitCode -ne 0) { throw 'Fixture failed' }
+          Get-Content owned.txt
+          python wine/receipt.py windows
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: owned-windows
+          path: |
+            owned.txt
+            receipt.json
+          if-no-files-found: error
+          retention-days: 2
