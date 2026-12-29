@@ -55,5 +55,5 @@ int main(void) {
     }
     DestroyWindow(w); OleUninitialize();
     printf("owned total=3 msaa_confirmed=%u\n",accessible);
-    return 0;
+    return accessible==3 ? 0 : 9;
 }
