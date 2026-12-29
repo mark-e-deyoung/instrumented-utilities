@@ -19,7 +19,7 @@ jobs:
       - id: build
         run: |
           docker build -t owned:11 wine/
-          docker run --rm --network none -v "$PWD/wine:/work" owned:11 x86_64-w64-mingw32-gcc -O2 /work/semantics.c -o /work/owned.exe -loleacc -lole32 -loleaut32 -luuid
+          docker run --rm --network none -v "$PWD/wine:/work" owned:11 x86_64-w64-mingw32-gcc -O2 /work/semantics.c -o /work/owned.exe -luuid -loleacc -lole32 -loleaut32
           echo "digest=$(sha256sum wine/owned.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
