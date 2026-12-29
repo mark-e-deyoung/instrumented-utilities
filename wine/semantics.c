@@ -59,7 +59,7 @@ static int read_value(HWND h,const WCHAR *want) {
     VariantClear(&role); SysFreeString(val); IAccessible_Release(acc);
     return ok;
 }
-int main(void) {
+static int local_sample(void) {
     setvbuf(stdout,NULL,_IONBF,0);
     if(FAILED(OleInitialize(NULL))) return 2;
     WNDCLASSW cls={0}; cls.hInstance=GetModuleHandleW(NULL);
@@ -92,4 +92,74 @@ int main(void) {
     DestroyWindow(w); OleUninitialize();
     printf("owned total=3 msaa_confirmed=%u\n",accessible);
     return 0;
+}
+
+/* An anonymous pipe carries only handles for this test's own child. */
+static int child_view(void) {
+    if(FAILED(OleInitialize(NULL))) return 10;
+    WNDCLASSW cls={0}; cls.hInstance=GetModuleHandleW(NULL);
+    cls.lpfnWndProc=view; cls.lpszClassName=L"ChildSample";
+    if(!RegisterClassW(&cls)) return 11;
+    HWND w=CreateWindowW(cls.lpszClassName,L"Private test",WS_OVERLAPPEDWINDOW,
+        20,20,440,200,NULL,NULL,cls.hInstance,NULL);
+    if(!w) return 12;
+    ShowWindow(w,SW_SHOW);
+    const WCHAR *labels[]={L"Apply",L"\x00dc" L"bernehmen",L"\x0e15\x0e01\x0e25\x0e07"};
+    HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);
+    for(unsigned i=0;i<3;i++) {
+        HWND prior=field;
+        field=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_READONLY,
+            10,10,360,35,w,(HMENU)101,cls.hInstance,NULL);
+        if(!field||field==prior) return 13;
+        if(prior) DestroyWindow(prior);
+        Sleep(100);
+        if(!SetWindowTextW(field,labels[i])) return 14;
+        DWORD n=0;
+        if(!WriteFile(output,&field,sizeof(field),&n,NULL)||n!=sizeof(field)) return 15;
+        MSG msg;
+        for(;;) {
+            if(GetMessageW(&msg,NULL,0,0)<=0) return 16;
+            if(msg.hwnd==NULL&&msg.message==WM_APP+1&&msg.wParam==i) break;
+            TranslateMessage(&msg); DispatchMessageW(&msg);
+        }
+    }
+    DestroyWindow(w); OleUninitialize();
+    return 0;
+}
+int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--child")) return child_view();
+    if(argc!=1) return 17;
+    int rc=local_sample(); if(rc) return rc;
+    if(FAILED(OleInitialize(NULL))) return 18;
+    SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
+    HANDLE in,out;
+    if(!CreatePipe(&in,&out,&sa,0)||!SetHandleInformation(in,HANDLE_FLAG_INHERIT,0)) return 19;
+    WCHAR path[MAX_PATH],cmd[]=L"sample.exe --child";
+    DWORD size=GetModuleFileNameW(NULL,path,MAX_PATH);
+    if(!size||size>=MAX_PATH) return 20;
+    STARTUPINFOW si={0}; PROCESS_INFORMATION pi={0};
+    si.cb=sizeof(si); si.dwFlags=STARTF_USESTDHANDLES;
+    si.hStdOutput=out; si.hStdError=GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    if(!CreateProcessW(path,cmd,NULL,NULL,TRUE,0,NULL,NULL,&si,&pi)) return 21;
+    CloseHandle(out);
+    const WCHAR *labels[]={L"Apply",L"\x00dc" L"bernehmen",L"\x0e15\x0e01\x0e25\x0e07"};
+    HWND prior=NULL;
+    for(unsigned i=0;i<3;i++) {
+        HWND h=NULL; DWORD n=0,pid=0;
+        if(!ReadFile(in,&h,sizeof(h),&n,NULL)||n!=sizeof(h)||!h||
+           GetWindowThreadProcessId(h,&pid)!=pi.dwThreadId||pid!=pi.dwProcessId||
+           (prior&&IsWindow(prior))) {rc=22; break;}
+        int ok=read_value(h,labels[i]);
+        printf("child sample=%u owner=pass prior_retired=%d msaa_match=%d\n",i,prior!=NULL,ok);
+        if(!ok) rc=23;
+        if(!PostThreadMessageW(pi.dwThreadId,WM_APP+1,i,0)){rc=24;break;}
+        prior=h;
+    }
+    DWORD code=0;
+    if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0){
+        TerminateProcess(pi.hProcess,25); WaitForSingleObject(pi.hProcess,5000);rc=25;
+    } else if(!GetExitCodeProcess(pi.hProcess,&code)||code!=0) rc=26;
+    CloseHandle(in); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); OleUninitialize();
+    return rc;
 }
