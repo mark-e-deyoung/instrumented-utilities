@@ -75,10 +75,25 @@ while (-not (Test-Path $doneFlag) -and (Get-Date) -lt $deadline) {
     if ($drive.HasExited) { break }
     Start-Sleep -Milliseconds 250
 }
-if (-not $drive.HasExited) { Stop-Process -Id $drive.Id -Force }
-if (-not $driver.HasExited) { $driver.WaitForExit(30000) | Out-Null }
+# The completion flag can precede normal exit. Use the launched object throughout.
+function Stop-ProofChild([System.Diagnostics.Process]$Child) {
+    try { $Child.Kill() } catch {
+        if (-not $Child.HasExited) { throw }
+    }
+    if (-not $Child.WaitForExit(5000)) { throw 'Fixture cleanup timeout' }
+}
+if (-not $drive.WaitForExit(5000)) {
+    Stop-ProofChild $drive
+    throw 'Fixture did not exit normally'
+}
+if (!(Test-Path $doneFlag) -or $drive.ExitCode -ne 0) { throw 'Incomplete fixture' }
+if (-not $driver.WaitForExit(30000)) {
+    Stop-ProofChild $driver
+    throw 'Control driver timeout'
+}
+if ($driver.ExitCode -ne 0) { throw 'Control driver failed' }
 Start-Sleep -Seconds 1  # let the collector flush the tail
-if (-not $collector.HasExited) { Stop-Process -Id $collector.Id -Force }
+if (-not $collector.HasExited) { Stop-ProofChild $collector }
 
 python (Join-Path $RepoRoot 'ahk\proof\verify.py') $ProofDir
 exit $LASTEXITCODE
