@@ -1,0 +1,51 @@
+name: Owned control semantics
+on:
+  pull_request:
+    paths:
+      - .github/workflows/owned-semantics.yml
+      - wine/semantics.c
+permissions:
+  contents: read
+jobs:
+  owned:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: build
+        run: |
+          docker build -t owned:11 wine/
+          docker run --rm --network none -v "$PWD/wine:/work" owned:11 x86_64-w64-mingw32-gcc -O2 /work/semantics.c -o /work/owned.exe -loleacc -lole32 -loleaut32 -luuid
+          echo "digest=$(sha256sum wine/owned.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: semantics-fixture
+          path: wine/owned.exe
+          retention-days: 2
+      - name: Observe isolated Wine widgets
+        run: |
+          docker run --rm --init --network none -v "$PWD/wine/owned.exe:/sample.exe:ro" owned:11 bash -ec '
+            export DISPLAY=:99 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+            Xvfb :99 -screen 0 1024x768x24 & sleep 2
+            timeout 180 wineboot -u
+            timeout 90 wine /sample.exe'
+  reference:
+    needs: owned
+    if: always() && needs.owned.outputs.digest != ''
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: semantics-fixture
+      - shell: pwsh
+        env:
+          EXPECTED: ${{ needs.owned.outputs.digest }}
+        run: |
+          if ((Get-FileHash owned.exe).Hash -ne $env:EXPECTED) { throw 'Fixture mismatch' }
+          .\owned.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
